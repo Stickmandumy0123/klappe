@@ -56,3 +56,7 @@ test('speed change keeps keyframes on the picture', () => {
 });
 
 test('timecode', () => { assert.equal(M.timecode(61.5, 30), '00:01:01:15'); assert.equal(M.timecode(0.9999, 30), '00:00:01:00'); });
+test('caption lines: keep split words together, break at full stops, pauses and length', () => {
+  const w = (text, t0, t1) => ({ text, t0, t1 }), l = M.lines([w(' J', 0, 0.2), w("'adore", 0.2, 0.6), w(' ça.', 0.6, 1), w(' Oui', 1.1, 1.4), w(' non', 3, 3.3), w(' abcdefghij', 3.3, 3.6), w(' klmnopqrst', 3.6, 4)], 16);
+  assert.deepEqual(l.map((x) => x.str), ["J'adore ça.", 'Oui', 'non abcdefghij', 'klmnopqrst']); for (let i = 1; i < l.length; i++) assert.ok(l[i].t0 >= l[i - 1].t1);
+});

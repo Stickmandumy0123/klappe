@@ -7,7 +7,10 @@ const HOP = 960, WIN = 1920, SEEK = 480; // 20 ms hop, 40 ms window, ±10 ms sea
 const hann = Float32Array.from({ length: WIN }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / WIN));
 
 /** samples of the clip in playing order, starting at progress p */
-const pull = (c, m, p, n) => readPcm(m, c.reverse ? c.in + c.srcDur - p : c.in + p, n, c.reverse ? -1 : 1, RATE);
+async function pull(c, m, p, n) {
+  const a = [m, c.reverse ? c.in + c.srcDur - p : c.in + p, n, c.reverse ? -1 : 1, RATE], dry = await readPcm(...a); if (!c.denoise) return dry;
+  const wet = await readPcm(...a, true), k = c.denoise; return dry.map((d, ch) => d.map((v, i) => v * (1 - k) + wet[ch][i] * k));
+}
 
 /** WSOLA time stretch: follows any speed curve and keeps the pitch. */
 class Stretch {
@@ -81,7 +84,7 @@ export class Mixer {
     const u0 = a - s0; let pcm;
     if (!c.curve && c.speed === 1) pcm = await pull(c, m, u0 / RATE, k);
     else if (c.keepPitch) {
-      const key = c.id + JSON.stringify([c.in, c.srcDur, c.speed, c.curve, c.range, c.reverse]);
+      const key = c.id + JSON.stringify([c.in, c.srcDur, c.speed, c.curve, c.range, c.reverse, c.denoise]);
       let s = this.st.get(c.id); if (!s || s.key !== key) { s = new Stretch(c, m); s.key = key; this.st.set(c.id, s); }
       pcm = await s.read(u0, k);
     } else {

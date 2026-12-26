@@ -6,6 +6,10 @@ N=node_modules
 cp $N/mediabunny/dist/bundles/mediabunny.min.mjs vendor/mediabunny.mjs
 cp $N/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs vendor/aac-encoder.mjs
 cp $N/mediabunny/LICENSE vendor/LICENSE-mediabunny.txt
+mkdir -p vendor/ai; cp $N/@jitsi/rnnoise-wasm/dist/rnnoise.js $N/@jitsi/rnnoise-wasm/dist/rnnoise.wasm vendor/ai/
+for f in asyncify.mjs asyncify.wasm mjs wasm; do cp $N/onnxruntime-web/dist/ort-wasm-simd-threaded.$f vendor/ai/; done
+cp $N/@jitsi/rnnoise-wasm/LICENSE vendor/ai/LICENSE-apache-2.0.txt # rnnoise-wasm
+# transformers.js is loaded by js/ai-worker.js: after an update change LIB and SHA there
 cp $N/lucide-static/LICENSE vendor/LICENSE-lucide.txt
 cp $N/@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2 vendor/fonts/figtree.woff2
 f() { cp "$N/@fontsource/$1/files/$1-$2-$3-normal.woff2" "vendor/fonts/$4.woff2"; }

@@ -24,7 +24,7 @@ export function newClip(kind, o = {}) {
     blend: 'normal', mask: { type: 'none', x: 0, y: 0, w: 0.5, h: 0.5, rot: 0, feather: 0.05, round: 0, invert: false },
     chroma: { on: false, mode: 'color', color: '#00ff00', sim: 0.3, smooth: 0.1, spill: 0.5 },
     adj: { ...ADJ }, filter: { id: 'none', amt: 1 }, lut: null, hsl: null, curves: null, wheels: null, sec: null, fx: { id: 'none', amt: 0.6, spd: 0.5, twist: 0.5 },
-    anim: { in: { id: 'none', dur: 0.5 }, out: { id: 'none', dur: 0.5 }, loop: { id: 'none', dur: 1 } }, trans: null, ...o,
+    anim: { in: { id: 'none', dur: 0.5 }, out: { id: 'none', dur: 0.5 }, loop: { id: 'none', dur: 1 } }, trans: null, denoise: 0, matte: null, stab: null, flow: 'off', ...o,
   };
 }
 
@@ -270,4 +270,18 @@ export function timecode(t, fps) {
   const f = Math.max(0, Math.round(t * fps)), r = Math.round(fps), z = (n) => String(n).padStart(2, '0');
   const s = Math.floor(f / r);
   return `${z(Math.floor(s / 3600))}:${z(Math.floor(s / 60) % 60)}:${z(s % 60)}:${z(f % r)}`;
+}
+
+// ---------- captions ----------
+/** Words -> short lines, broken at pauses and full stops. */
+export function lines(words, max) {
+  const out = []; let l = null;
+  for (const w of words) {
+    const t = w.text.trim(); if (!t) continue;
+    const gap = /^\s/.test(w.text); // no space means the word goes on: J + 'adore
+    if (l && gap && (w.t0 - l.t1 > 0.6 || l.str.length + 1 + t.length > max || w.t1 - l.t0 > 4.5 || /[.!?…؟]["“”»]?$/.test(l.str))) l = null;
+    if (!l) out.push((l = { str: t, t0: w.t0, t1: w.t1 })); else { l.str += (gap ? ' ' : '') + t; l.t1 = Math.max(l.t1, w.t1); }
+  }
+  out.forEach((x, i) => { const n = out[i + 1]?.t0 ?? Infinity; x.t1 = Math.min(n, Math.max(x.t1, x.t0 + 0.7) + (n - x.t1 < 0.35 ? 0.35 : 0.1)); });
+  return out.filter((x) => x.t1 - x.t0 > 0.05);
 }

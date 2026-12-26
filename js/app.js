@@ -1,7 +1,7 @@
 // App state, undo, saving and every editing command. UI modules only call into here.
 import * as M from './model.js';
 import * as S from './store.js';
-import { media, importFile, grabFrame } from './media.js';
+import { media, importFile, addDerived, grabFrame, covers } from './media.js';
 import { synth } from './audio.js';
 import { parseCube } from './color.js';
 
@@ -44,13 +44,13 @@ function travel(from, to) { if (!from.length) return; to.push(snap()); app.p = f
 export const undo = () => travel(app.undo, app.redo), redo = () => travel(app.redo, app.undo);
 export async function persist() {
   if (!app.p) return; clearTimeout(saveT); const p = app.p;
-  p.media = [...new Set([...(p.media || []), ...M.allClips(p).flatMap((c) => [c.mediaId, c.lut?.id])].filter(Boolean))];
+  p.media = [...new Set([...(p.media || []), ...M.allClips(p).flatMap((c) => [c.mediaId, c.lut?.id, c.matte?.id, c.stab?.id])].filter(Boolean))];
   if (M.projectDur(p) && !app.player.playing) try { const c = h('canvas', { width: 320, height: Math.round((320 * p.h) / p.w) }); c.getContext('2d').drawImage(app.player.r.canvas, 0, 0, c.width, c.height); p.thumb = c.toDataURL('image/jpeg', 0.7); } catch { /* keep the old one */ }
   try { await S.save('projects', structuredClone(p)); } catch (e) { toast('Speichern hat nicht geklappt: Der Speicher dieses Geräts ist voll.', true); console.error(e); }
 }
 
 // ---------- media ----------
-export const bin = () => (app.p.media || []).map((id) => media.get(id)).filter(Boolean);
+export const bin = () => (app.p.media || []).map((id) => media.get(id)).filter((m) => m && !['matte', 'stab'].includes(m.kind));
 export async function addFiles(files, { toTimeline = false } = {}) {
   const out = [];
   for (const f of files) {
@@ -67,7 +67,7 @@ export async function addFiles(files, { toTimeline = false } = {}) {
 }
 async function addLut(f) { const l = parseCube(await f.text()), m = { id: M.uid(), name: f.name.replace(/\.cube$/i, ''), kind: 'lut', ...l }; media.set(m.id, m); (app.p.media ||= []).push(m.id); await S.save('media', { id: m.id, name: f.name, blob: f }); return m; }
 export const addLutFile = addLut;
-async function restore(id) { if (media.has(id)) return; const r = await S.load('media', id); if (!r) return; try { if (/\.cube$/i.test(r.name)) media.set(id, { id, name: r.name.replace(/\.cube$/i, ''), kind: 'lut', ...parseCube(await r.blob.text()) }); else await importFile(r.blob, r.name, id, () => app.ui.media?.()); } catch (e) { console.warn('Medium fehlt', r.name, e); } }
+async function restore(id) { if (media.has(id)) return; const r = await S.load('media', id); if (!r) return; try { if (r.derived) await addDerived(id, r.derived); else if (/\.cube$/i.test(r.name)) media.set(id, { id, name: r.name.replace(/\.cube$/i, ''), kind: 'lut', ...parseCube(await r.blob.text()) }); else await importFile(r.blob, r.name, id, () => app.ui.media?.()); } catch (e) { console.warn('Medium fehlt', r.name, e); } }
 
 function adopt(m) { // the first clip decides format and frame rate
   const p = app.p; if (M.allClips(p).length || p.ratio !== 'auto' || !m.w) return;
@@ -82,6 +82,23 @@ export function addMedia(m, { t = app.player.t, overlay = false, track = null } 
 }
 export function addClip(kind, o = {}, t = app.player.t) { const c = M.newClip(kind, { start: t, srcDur: 3, ...o }); commit((p) => M.place(p, c)); select(c.id); return c; }
 export async function addSound(id) { const [m] = await addFiles([synth(id)]); if (m) addMedia(m); }
+
+/** Store an analysis result with the project. */
+export async function keepDerived(d) { const id = M.uid(); await addDerived(id, d); (app.p.media ||= []).push(id); await S.save('media', { id, name: d.kind, derived: d }).catch(() => toast('Zu wenig Speicher: Das Ergebnis ist nach dem Neuladen weg.', true)); return id; }
+/** Analysis of a clip that is still valid for the part it shows. */
+export const fits = (c, k) => { const d = c[k] && media.get(c[k].id); return !!d && (c[k].at != null || c.kind === 'image' || (covers(d, c.in) && covers(d, c.in + c.srcDur))); };
+
+// ---------- long jobs (analysis, models): one at a time, with progress and cancel ----------
+const STOP = Symbol('stop');
+export async function job(label, fn) {
+  if (app.job) return toast('Warte, bis die laufende Berechnung fertig ist.');
+  const p = app.p, bar = h('progress', { max: 1 }), txt = h('span', {}, label), box = $('#job'), J = app.job = { cancel: null,
+    /** k: 0..1, or null while the length is unknown */
+    step(k, t = label) { if (J.off) throw STOP; txt.textContent = t; if (k == null) bar.removeAttribute('value'); else bar.value = k; },
+    stop() { J.off = true; J.cancel?.(STOP); } };
+  box.replaceChildren(txt, bar, h('button', { class: 'tb', title: 'Abbrechen', 'aria-label': 'Abbrechen', onclick: () => J.stop() }, icon('x'))); box.hidden = false; app.player.pause();
+  try { const r = await fn(J); if (app.p !== p && !J.off && app.p?.id !== p.id) return; return r; } catch (e) { if (e !== STOP) { console.error(e); toast(e.message || 'Das hat nicht geklappt.', true); } else toast('Abgebrochen'); } finally { app.job = null; box.hidden = true; if (app.p) app.ui.panels?.(); }
+}
 
 // ---------- selection and editing ----------
 export function select(id, add) { if (!add) app.sel.clear(); app.trans = null; if (id) add && app.sel.has(id) ? app.sel.delete(id) : app.sel.add(id); app.ui.timeline?.(); app.ui.panels?.(); app.ui.gizmo?.(); }
@@ -101,7 +118,7 @@ export function addTransHere(id) { const cs = M.mainTrack(app.p).clips; if (cs.l
 export async function freeze() {
   const c = under().find((x) => x.kind === 'video'); if (!c) return toast('Setze den Abspielkopf auf ein Video.');
   const t = app.player.t, m = media.get(c.mediaId), blob = await grabFrame(m, M.srcAt(c, t - c.start)), im = await importFile(new File([blob], 'Standbild.jpg', { type: 'image/jpeg' })); app.p.media.push(im.id); S.save('media', { id: im.id, name: im.name, blob });
-  const id = M.uid(); commit((p) => { const { track } = M.findClip(p, c.id), b = M.split(p, c.id, t), s = structuredClone(M.findClip(p, c.id).clip); Object.assign(s, { id, kind: 'image', mediaId: im.id, name: 'Standbild', in: 0, srcDur: 3, speed: 1, curve: null, range: [0, 1], reverse: false, start: t, trans: null }); for (const k in s.kf) { s[k] = M.valueAt(s, k, t - c.start); } s.kf = {}; if (track.type === 'main') track.clips.splice(track.clips.findIndex((x) => x.id === b), 0, s); else M.place(p, s); }); select(id);
+  const id = M.uid(); commit((p) => { const { track } = M.findClip(p, c.id), b = M.split(p, c.id, t), s = structuredClone(M.findClip(p, c.id).clip); Object.assign(s, { id, kind: 'image', mediaId: im.id, name: 'Standbild', in: 0, srcDur: 3, speed: 1, curve: null, range: [0, 1], reverse: false, start: t, trans: null, flow: 'off' }); if (s.stab) s.stab.at = M.srcAt(c, t - c.start); if (s.matte) s.matte.at = Math.max(0, M.srcAt(c, t - c.start) - media.get(s.matte.id).a); for (const k in s.kf) { s[k] = M.valueAt(s, k, t - c.start); } s.kf = {}; if (track.type === 'main') track.clips.splice(track.clips.findIndex((x) => x.id === b), 0, s); else M.place(p, s); }); select(id);
 }
 export function detach() { const c = cur(); if (!c || c.kind !== 'video' || !media.get(c.mediaId)?.hasAudio) return toast('Dieser Clip hat keinen Ton.'); const a = structuredClone(c); Object.assign(a, { id: M.uid(), kind: 'audio', trans: null, name: 'Ton: ' + c.name }); commit((p) => { M.findClip(p, c.id).clip.muted = true; M.place(p, a); }); select(a.id); }
 export function marker() { const t = app.player.t; commit((p) => { const i = p.markers.findIndex((x) => Math.abs(x - t) < 0.05); if (i >= 0) p.markers.splice(i, 1); else p.markers.push(t); }); }
@@ -128,4 +145,4 @@ export async function openProject(p) {
   await Promise.all((p.media || []).map(restore)); app.ui.fit(); changed(); app.ui.media?.();
   if (M.allClips(p).some((c) => c.mediaId && !media.has(c.mediaId))) toast('Einige Medien fehlen auf diesem Gerät.', true);
 }
-export async function closeProject() { app.player.pause(); await app.player.refresh(); await persist(); app.p = null; $('#editor').hidden = true; $('#home').hidden = false; app.ui.home(); }
+export async function closeProject() { app.job?.stop(); app.player.pause(); await app.player.refresh(); await persist(); app.p = null; $('#editor').hidden = true; $('#home').hidden = false; app.ui.home(); }

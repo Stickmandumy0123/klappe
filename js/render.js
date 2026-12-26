@@ -1,8 +1,10 @@
 // WebGL2 compositor. Preview and export run through the same code, only the resolution differs.
 import { VS_LAYER, FS_LAYER, VS_FULL, FS_FX, FS_TRANS, FS_COPY, FS_BLUR } from './shaders.js';
-import { ADJ, valueAt, dur, end, mainTrack, transLen, clamp } from './model.js';
+import { ADJ, valueAt, dur, end, mainTrack, transLen, clamp, srcAt } from './model.js';
+import { Flow } from './flow.js';
+import { steady } from './motion.js';
 import { FILTERS, FX, TRANS, BLENDS, MASKS, TEXT } from './looks.js';
-import { media } from './media.js';
+import { media, covers, maskTime } from './media.js';
 import { drawGraphic } from './text.js';
 import { curveTexture, wheelRgb } from './color.js';
 
@@ -51,6 +53,15 @@ export function layout(p, c, u) {
   return { w: w * sc * an.s, h: h * sc * an.s, cx: p.w * (0.5 + valueAt(c, 'x', u) + an.x), cy: p.h * (0.5 + valueAt(c, 'y', u) + an.y), rot: ((valueAt(c, 'rot', u) + an.r) * Math.PI) / 180, op: clamp(valueAt(c, 'opacity', u) * an.o, 0, 1), reveal: an.reveal, g };
 }
 
+/** Camera correction of a clip at source time s: [turn+scale a, b, shift x, y] for the shader, or null. */
+export function stabAt(c, s) {
+  const d = c.stab && media.get(c.stab.id); s = c.stab?.at ?? s; if (!covers(d, s)) return null; const { ts, steps, fps, asp } = d.data, n = ts.length;
+  d.soft ||= new Map(); let q = d.soft.get(c.stab.amt); if (!q) { if (d.soft.size > 8) d.soft.clear(); d.soft.set(c.stab.amt, (q = steady(steps, fps, c.stab.amt, asp))); }
+  let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (ts[m] <= s + 0.002) lo = m; else hi = m; } if (ts[hi] <= s + 0.002) lo = hi;
+  const f = c.flow === 'off' || lo === hi ? 0 : clamp((s - ts[lo]) / (ts[hi] - ts[lo]), 0, 1), [x, y, t, z] = q.corr[lo].map((v, k) => v + (q.corr[hi][k] - v) * f), e = Math.exp(-z), C = Math.cos(t), S = Math.sin(t);
+  return [(C * e) / q.zoom, (S * e) / q.zoom, -(C * x + S * y) * e, -(-S * x + C * y) * e, asp];
+}
+
 export const activeMain = (p, t) => { const cs = mainTrack(p).clips, i = cs.findIndex((c) => t >= c.start - 1e-6 && t < end(c) - 1e-6); return i < 0 ? [] : [cs[i], cs[i + 1] && t >= cs[i + 1].start - 1e-6 ? cs[i + 1] : null].filter(Boolean); };
 export const activeOn = (tr, t) => tr.clips.find((c) => t >= c.start - 1e-6 && t < end(c) - 1e-6);
 
@@ -75,7 +86,7 @@ export class Renderer {
       return { p, u };
     };
     this.pr = { layer: prog(VS_LAYER, FS_LAYER), fx: prog(VS_FULL, FS_FX), trans: prog(VS_FULL, FS_TRANS), copy: prog(VS_FULL, FS_COPY), blur: prog(VS_FULL, FS_BLUR) };
-    this.noLut = gl.createTexture(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.noLut); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); this.par(gl.TEXTURE_3D);
+    this.flow = new Flow(gl, prog, () => this.quad()); this.noLut = gl.createTexture(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.noLut); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); this.par(gl.TEXTURE_3D);
     this.luts = new Map(); this.noTex = gl.createTexture(); this.bind(3, this.noTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); this.par(gl.TEXTURE_2D);
   }
   par(t, f) { const gl = this.gl; for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(t, k, f || gl.LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(t, k, gl.CLAMP_TO_EDGE); }
@@ -137,8 +148,10 @@ export class Renderer {
       if (m.kind === 'image') { tex = this.upload('i' + m.id, 1, m.bitmap); tw = m.w; th = m.h; } else {
         const r = readers.get(c); if (!r?.cur) return; pre = false;
         tex = this.upload('v' + c.id, (r.uid ||= Math.random()) + ':' + r.ver, r.cur.canvas); tw = r.cur.canvas.width; th = r.cur.canvas.height;
+        if (c.flow !== 'off' && !cover) tex = this.between(c, r, u, tex, tw, th);
       }
     }
+    const mk = !cover && c.matte && readers.mask(c), mf = mk && covers(mk.m, maskTime(c, srcAt(c, u)) + mk.m.a) && mk.cur, mt = mf ? this.upload('~' + c.id, (mk.uid ||= Math.random()) + ':' + mk.ver, mf.canvas) : this.noTex;
     const tgt = this.cur; let { w, h, cx, cy, rot, op } = L, W = p.w, H = p.h;
     if (cover) { const s = Math.max(p.w / w, p.h / h) * 1.05; w *= s; h *= s; cx = W / 2; cy = H / 2; rot = 0; op = 1; }
     const bl = cover ? 0 : idx(BLENDS, c.blend);
@@ -151,9 +164,15 @@ export class Renderer {
     gl.uniform1f(q.uOp, op); gl.uniform1f(q.uReveal, cover ? 2 : L.reveal); gl.uniform1i(q.uBlend, bl); gl.uniform1i(q.uPremul, +pre);
     const m = c.mask; gl.uniform1i(q.uMask, cover ? 0 : idx(MASKS, m.type)); gl.uniform4f(q.uMRect, m.x, m.y, m.w, m.h); gl.uniform4f(q.uMOpt, (m.rot * Math.PI) / 180, m.feather, m.round, +m.invert);
     const ch = c.chroma; gl.uniform4f(q.uKey, ...rgb(ch.color), ch.on && !cover ? ch.sim : -1); gl.uniform3f(q.uKey2, ch.smooth, ch.spill, { black: 1, white: 2 }[ch.mode] || 0);
+    this.bind(4, mt); gl.uniform1i(q.uMat, 4); gl.uniform2f(q.uMatP, +!!mf, c.matte?.edge || 0); const sb = c.stab && stabAt(c, srcAt(c, u)); gl.uniform1f(q.uAsp, sb ? sb[4] : 0); if (sb) gl.uniform4f(q.uStab, ...sb.slice(0, 4));
     this.grade(c, q, t);
     if (bl) gl.disable(gl.BLEND); else { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
     this.quad();
+  }
+  /** Slow motion: the picture between two source frames. */
+  between(c, r, u, tex, w, h) {
+    const a = r.cur, b = r.after, gap = b ? b.timestamp - a.timestamp : 0, s = gap > 0 && gap < 0.25 ? (srcAt(c, u) - a.timestamp) / gap : 0; if (s < 0.02 || s > 1.001 || !this.flow.ok) return tex;
+    const tgt = this.cur, key = r.uid + ':' + a.timestamp, nx = this.upload('+' + c.id, key, b.canvas), out = this.flow.tween(c.id, key, tex, nx, w, h, Math.min(1, s), c.flow === 'flow'); this.into(tgt); return out;
   }
   scene(p, c, t, readers, f) {
     const gl = this.gl;
@@ -182,13 +201,14 @@ export class Renderer {
     }
     this.into(null); this.full('copy', F.main);
     if (this.frame % 120 === 0) for (const [k, e] of this.tex) if (e.used < this.frame - 240) { gl.deleteTexture(e.t); this.tex.delete(k); }
+    if (this.frame % 120 === 0) this.flow.keep((id) => this.tex.has('+' + id));
   }
 }
 
 /** Every clip whose picture is needed around time t. */
 export function needed(p, t, ahead = 0) {
   const out = [];
-  for (const tr of p.tracks) if (tr.type === 'main' || tr.type === 'overlay') for (const c of tr.clips) if (c.kind === 'video' && t >= c.start - ahead - 1e-6 && t < end(c)) out.push(c);
+  for (const tr of p.tracks) if (tr.type === 'main' || tr.type === 'overlay') for (const c of tr.clips) if ((c.kind === 'video' || c.matte) && t >= c.start - ahead - 1e-6 && t < end(c)) out.push(c);
   return out;
 }
 export async function seekAll(p, t, readers, keep = true) {

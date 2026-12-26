@@ -5,7 +5,7 @@ import * as A from './app.js';
 import { app, h, icon, $, cur, local, select, toast, wide, live, liveEnd } from './app.js';
 import { Player } from './player.js';
 import { initTimeline, render as timeline, playhead, zoom, zoomFit } from './timeline.js';
-import { panels, library, mediaChanged, follow, addText } from './panels.js';
+import { closeSheet, panels, library, mediaChanged, follow, addText } from './panels.js';
 import { layout, activeMain, activeOn } from './render.js';
 import { exportVideo, bitrateFor } from './export.js';
 import { onFont } from './text.js';
@@ -37,6 +37,16 @@ function gizmo() {
 }
 function hit(x, y) { const p = app.p, t = pl.t, vis = p.tracks.filter((k) => !k.hidden && !k.locked && k.type !== 'audio' && k.type !== 'fx').flatMap((k) => (k.type === 'main' ? activeMain(p, t) : [activeOn(k, t)])).filter(Boolean).reverse(); return vis.find((c) => { const L = layout(p, c, t - c.start); if (!L) return false; const dx = x - L.cx, dy = y - L.cy, s = Math.sin(-L.rot), q = Math.cos(-L.rot); return Math.abs(dx * q - dy * s) < L.w / 2 && Math.abs(dx * s + dy * q) < L.h / 2; }); }
 const pts = new Map(); let pipe = null;
+/** Let the user draw a box in the player; f gets [x0, y0, x1, y1] in 0..1. */
+function area(f) {
+  const fr = $('#frame'), box = h('div', { class: 'area-box' }); let a = null, b = null; fr.classList.add('area'); if (!wide()) closeSheet(); toast('Zieh im Player einen Rahmen um das Ziel.');
+  const at = (e) => { const r = fr.getBoundingClientRect(); return [M.clamp((e.clientX - r.left) / r.width, 0, 1), M.clamp((e.clientY - r.top) / r.height, 0, 1)]; }, rect = () => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const show = () => { const [x, y, X, Y] = rect(); box.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${(X - x) * 100}%;height:${(Y - y) * 100}%`; }, stop = new AbortController(), o = { capture: true, signal: stop.signal }, end = () => { stop.abort(); box.remove(); fr.classList.remove('area'); };
+  fr.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); fr.setPointerCapture(e.pointerId); a = b = at(e); fr.append(box); show(); }, o);
+  fr.addEventListener('pointermove', (e) => { if (!a) return; e.stopPropagation(); b = at(e); show(); }, o);
+  fr.addEventListener('pointerup', (e) => { if (!a) return; e.stopPropagation(); let r = rect(); const k = app.p.w / app.p.h; if (r[2] - r[0] < 0.02 || r[3] - r[1] < 0.02) r = [b[0] - 0.06, b[1] - 0.06 * k, b[0] + 0.06, b[1] + 0.06 * k].map((v) => M.clamp(v, 0, 1)); end(); f(r); }, o);
+  addEventListener('pointerdown', (e) => { if (!fr.contains(e.target)) end(); }, o); addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); end(); } }, o);
+}
 $('#frame').addEventListener('pointerdown', (e) => {
   if (!app.p || e.button) return; e.preventDefault(); document.activeElement?.blur(); if (pl.playing) pl.pause(); const r = $('#frame').getBoundingClientRect(), k = kf(), pos = (v) => [(v.clientX - r.left) / k, (v.clientY - r.top) / k], [x0, y0] = pos(e);
   if (pipe) { const f = pipe; pipe = null; $('#frame').classList.remove('pipe'); const s = pickColor(x0 / app.p.w, y0 / app.p.h); f(s); return; }
@@ -86,7 +96,7 @@ async function home() {
 function ask(t, m, ok, fn) { const d = $('#dlg'); d.oncancel = null; d.replaceChildren(h('div', { class: 'ask' }, h('h2', {}, t), h('p', {}, m), h('div', { class: 'two' }, h('button', { class: 'btn', onclick: () => d.close() }, 'Behalten'), h('button', { class: 'btn danger', onclick: () => { d.close(); fn(); } }, ok)))); d.showModal(); }
 
 // ---------- wiring ----------
-Object.assign(app.ui, { timeline, panels, gizmo, fit, home, media: mediaChanged, all: () => { name.value = app.p.name; library(); panels(); fit(); timeline(); }, pipette: (f) => { pipe = f; $('#frame').classList.add('pipe'); toast('Tippe im Player auf die Farbe.'); }, bubble: (d) => { const b = $('#toast'); if (d == null) { b.className = ''; return; } b.textContent = M.timecode(d, app.p.fps).slice(3); b.className = 'on'; } });
+Object.assign(app.ui, { area, closeSheet, timeline, panels, gizmo, fit, home, media: mediaChanged, all: () => { name.value = app.p.name; library(); panels(); fit(); timeline(); }, pipette: (f) => { pipe = f; $('#frame').classList.add('pipe'); toast('Tippe im Player auf die Farbe.'); }, bubble: (d) => { const b = $('#toast'); if (d == null) { b.className = ''; return; } b.textContent = M.timecode(d, app.p.fps).slice(3); b.className = 'on'; } });
 initTimeline();
 $('#file').addEventListener('change', async (e) => { const f = [...e.target.files]; e.target.value = ''; const empty = !M.allClips(app.p).length; if (f.length) await A.addFiles(f, { toTimeline: empty }); if (empty) { pl.seek(0); zoomFit(); } });
 addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => { e.preventDefault(); if (app.p && e.dataTransfer.files.length) A.addFiles(e.dataTransfer.files, { toTimeline: !M.allClips(app.p).length }); });

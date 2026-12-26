@@ -8,6 +8,15 @@ export const PEAKS = 50; // waveform values per second
 
 const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
 
+/** Results of an analysis (cut-out mask, camera path). They live next to the media but never show up in the library. */
+export async function addDerived(id, d) {
+  const m = { id, kind: d.kind, a: d.a, b: d.b, data: d.data };
+  if (d.blob) { m.input = new Input({ source: new BlobSource(d.blob), formats: ALL_FORMATS }); m.vt = await m.input.getPrimaryVideoTrack(); m.w = await m.vt.getDisplayWidth(); m.h = await m.vt.getDisplayHeight(); m.dur = await m.input.computeDuration([m.vt]); }
+  media.set(id, m); return m;
+}
+/** Does the analysis cover source time t? */
+export const covers = (d, t) => !!d && t >= d.a - 0.05 && t <= d.b + 0.05;
+
 export async function importFile(blob, name = blob.name || 'Medium', id = uid(), onUpdate = () => {}) {
   const m = { id, name, blob, thumbs: [], peaks: null, hasAudio: false };
   const looksImage = blob.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|heic|heif|svg)$/i.test(name);
@@ -105,6 +114,7 @@ class ForwardReader {
       if (this.target === t) return;
     }
   }
+  get after() { return this.next || null; }
   close() { this.dead = true; this.it?.return(); this.cur = null; }
 }
 
@@ -128,6 +138,8 @@ class ReverseReader {
     const a = await this.load(i); this.load(i - 1);
     if (this.dead || this.target !== t) return;
     const f = a.findLast((x) => x.timestamp <= t) || a[0];
+    const nx = this.pair && f ? a[a.indexOf(f) + 1] || (await this.load(i + 1))[0] : null; if (this.dead || this.target !== t) return;
+    this.after = nx && nx.timestamp > f.timestamp ? nx : null;
     if (f && f !== this.cur) { this.cur = f; this.ver++; }
   }
   close() { this.dead = true; this.parts.clear(); this.cur = null; }
@@ -138,18 +150,31 @@ function makeSink(m, maxSide, poolSize) {
   return new CanvasSink(m.vt, { width: Math.max(2, Math.round(m.w * k)), height: Math.max(2, Math.round(m.h * k)), fit: 'fill', poolSize });
 }
 
+const M0 = (t) => Math.max(0, t);
+/** Source time -> time in the mask video. Stills have one fixed mask. */
+export const maskTime = (c, s) => (c.matte.at ?? s - media.get(c.matte.id).a);
 /** One reader per visible clip, opened shortly before it is needed. */
 export class Readers {
   constructor(maxSide) { this.maxSide = maxSide; this.map = new Map(); }
   get(c) {
-    const m = media.get(c.mediaId); if (!m?.vt) return null;
-    let r = this.map.get(c.id);
+    return this.open(c.id, media.get(c.mediaId), c);
+  }
+  /** the mask video that belongs to the clip */
+  mask(c) { return c.matte ? this.open('~' + c.id, media.get(c.matte.id), c) : null; }
+  open(key, m, c) {
+    if (!m?.vt) return null;
+    let r = this.map.get(key);
+    if (r && r.m !== m) { r.close(); r = null; }
     if (r && r.rev !== c.reverse) { r.close(); r = null; }
-    if (!r) { r = c.reverse ? new ReverseReader(m, this.maxSide) : new ForwardReader(m, this.maxSide); r.rev = c.reverse; this.map.set(c.id, r); }
+    if (!r) { r = c.reverse ? new ReverseReader(m, this.maxSide) : new ForwardReader(m, this.maxSide); r.rev = c.reverse; r.m = m; this.map.set(key, r); }
+    r.pair = c.flow !== 'off' && key === c.id;
     return r;
   }
-  seek(c, u) { return this.get(c)?.seek(Math.min(media.get(c.mediaId).dur, srcAt(c, u))); }
-  keep(ids) { for (const [id, r] of this.map) if (!ids.has(id)) { r.close(); this.map.delete(id); } }
+  seek(c, u) {
+    const s = srcAt(c, u), r = this.get(c), k = this.mask(c);
+    return Promise.all([r?.seek(Math.min(r.m.dur, s)), k && covers(k.m, maskTime(c, s) + k.m.a) && k.seek(M0(maskTime(c, s)))]);
+  }
+  keep(ids) { for (const [id, r] of this.map) if (!ids.has(id.replace('~', ''))) { r.close(); this.map.delete(id); } }
   close() { this.keep(new Set()); }
 }
 
@@ -184,15 +209,40 @@ async function block(m, i) {
   return p;
 }
 
+// ---------- noise reduction (RNNoise) ----------
+let rn; const rnnoise = () => (rn ||= import('../vendor/ai/rnnoise.js').then((m) => m.default({ locateFile: () => new URL('../vendor/ai/rnnoise.wasm', import.meta.url).href })).catch((e) => { rn = null; throw e; }));
+const FR = 480, PRE = 100; // 10 ms frames, 1 s run-up so the network has settled when the block begins
+async function denoise(x) { // 48 kHz mono, whole frames
+  const R = await rnnoise(), st = R._rnnoise_create(0), buf = R._malloc(FR * 4), o = new Float32Array(x.length); let t = performance.now();
+  try {
+    for (let i = 0; i + FR <= x.length; i += FR) {
+      const p = buf >> 2; for (let j = 0; j < FR; j++) R.HEAPF32[p + j] = x[i + j] * 32768;
+      R._rnnoise_process_frame(st, buf, buf); for (let j = 0; j < FR; j++) o[i + j] = R.HEAPF32[p + j] / 32768;
+      if (performance.now() - t > 7) { await new Promise((ok) => setTimeout(ok)); t = performance.now(); } // keep the preview smooth
+    }
+  } finally { R._rnnoise_destroy(st); R._free(buf); }
+  return o;
+}
+async function cleanBlock(m, i) {
+  m.wet ||= new Map(); let p = m.wet.get(i); if (p) return p;
+  p = (async () => {
+    const n = BLOCK * 48000, src = await readPcm(m, i * BLOCK - PRE / 100, n + (PRE + 1) * FR, 1, 48000), same = src[0].every((v, j) => v === src[1][j]);
+    const l = await denoise(src[0]), r = same ? l : await denoise(src[1]); return [l, r].map((d) => d.subarray((PRE + LAG) * FR, (PRE + LAG) * FR + n)); // the network answers LAG frames late
+  })();
+  m.wet.set(i, p); p.catch(() => m.wet.delete(i)); if (m.wet.size > KEEP) m.wet.delete(m.wet.keys().next().value);
+  return p;
+}
+const LAG = 1;
+
 /** n samples at 48 kHz starting at source time t; dir = -1 reads backwards. */
-export async function readPcm(m, t, n, dir, rate) {
+export async function readPcm(m, t, n, dir, rate, clean = false) {
   const out = [new Float32Array(n), new Float32Array(n)];
-  const sr = m.sr ||= await m.at.getSampleRate(), bn = BLOCK * sr, step = dir * sr / rate;
+  const own = m.sr ||= await m.at.getSampleRate(), sr = clean ? 48000 : own, get = clean ? cleanBlock : block, bn = BLOCK * sr, step = dir * sr / rate;
   let x0 = t * sr; if (Math.abs(step) === 1) x0 = Math.round(x0);
   const x1 = x0 + step * n, lo = Math.floor((Math.min(x0, x1) - 2) / bn), hi = Math.floor((Math.max(x0, x1) + 3) / bn), max = Math.floor(m.dur * sr / bn);
   const bl = new Map();
-  await Promise.all(Array.from({ length: hi - lo + 1 }, async (_, k) => { const i = lo + k; if (i >= 0 && i <= max) bl.set(i, await block(m, i)); }));
-  if (hi < max && dir > 0) block(m, hi + 1); else if (lo > 0 && dir < 0) block(m, lo - 1);
+  await Promise.all(Array.from({ length: hi - lo + 1 }, async (_, k) => { const i = lo + k; if (i >= 0 && i <= max) bl.set(i, await get(m, i)); }));
+  if (hi < max && dir > 0) get(m, hi + 1); else if (lo > 0 && dir < 0) get(m, lo - 1);
   for (let ch = 0; ch < 2; ch++) {
     const o = out[ch], at = (i) => { const b = Math.floor(i / bn), d = bl.get(b); return d ? d[ch][i - b * bn] : 0; };
     for (let j = 0; j < n; j++) {

@@ -50,6 +50,7 @@ export const FS_LAYER = HEAD + COMMON + `
 in vec2 vUv, vLoc; out vec4 o;
 uniform sampler2D uTex, uDst; uniform vec4 uCrop; uniform vec2 uFlip, uSize, uRes, uTexel; uniform float uOp, uReveal; uniform int uBlend, uMask; uniform bool uPremul;
 uniform vec4 uMRect; uniform vec4 uMOpt; // rot, feather, round, invert
+uniform sampler2D uMat; uniform vec2 uMatP; uniform vec4 uStab; uniform float uAsp; // cut-out: on, edge ; camera correction: turn+scale, shift in picture heights
 uniform vec4 uKey; uniform vec3 uKey2; // rgb+sim, smooth, spill, mode (0 color, 1 black, 2 white) ; sim<0 = off
 float sdHeart(vec2 p){ p.x=abs(p.x); if(p.y+p.x>1.) return length(p-vec2(.25,.75))-sqrt(2.)/4.; vec2 a=p-vec2(0,1), b=p-.5*max(p.x+p.y,0.); return sqrt(min(dot(a,a),dot(b,b)))*sign(p.x-p.y); }
 float sdStar(vec2 p, float r, float rf){ const vec2 k1=vec2(.809016994375,-.587785252292), k2=vec2(-k1.x,k1.y); p.x=abs(p.x); p-=2.*max(dot(k1,p),0.)*k1; p-=2.*max(dot(k2,p),0.)*k2; p.x=abs(p.x); p.y-=r; vec2 ba=rf*vec2(-k1.y,k1.x)-vec2(0,1); float h=clamp(dot(p,ba)/dot(ba,ba),0.,r); return length(p-ba*h)*sign(p.y*ba.x-p.x*ba.y); }
@@ -78,10 +79,12 @@ vec3 blend(vec3 b, vec3 s){
 void main(){
   if(vUv.x>uReveal) discard;
   vec2 uv=mix(vUv,1.-vUv,uFlip); uv=uCrop.xy+uv*(1.-uCrop.xy-uCrop.zw);
+  if(uAsp>0.){ vec2 q=(uv-.5)*vec2(uAsp,1); q=vec2(uStab.x*q.x+uStab.y*q.y,uStab.x*q.y-uStab.y*q.x)+uStab.zw; uv=q/vec2(uAsp,1)+.5; }
   vec4 t=texture(uTex,uv);
   if(uPremul){ if(t.a>0.) t.rgb/=t.a; }
   else if(uAdj[9]!=0.){ vec3 n=texture(uTex,uv+vec2(uTexel.x,0)).rgb+texture(uTex,uv-vec2(uTexel.x,0)).rgb+texture(uTex,uv+vec2(0,uTexel.y)).rgb+texture(uTex,uv-vec2(0,uTexel.y)).rgb; t.rgb=clamp(t.rgb+(t.rgb-n*.25)*uAdj[9]*2.5,0.,1.); }
   float a=t.a*uOp*mask();
+  if(uMatP.x>.5){ float q=clamp((texture(uMat,uv).r-.03)/.94,0.,1.), e=uMatP.y*.8; a*=e>0.?clamp((q-e)/(1.-e),0.,1.):clamp(q/(1.+e),0.,1.); }
   if(uKey.w>=0.&&uKey2.z>.5){ // luminance key: the colour is un-mixed from black/white, so soft edges stay clean
     vec3 q=uKey2.z>1.5?1.-t.rgb:t.rgb; float m=max(q.r,max(q.g,q.b)), k=clamp((m-uKey.w*.35)/(uKey2.x*1.6+.03),0.,1.); k*=mix(1.,m,clamp(uKey2.x*2.5,0.,1.)); q=clamp(q/max(max(k,m),.02),0.,1.); t.rgb=mix(t.rgb,uKey2.z>1.5?1.-q:q,1.-k); a*=k; }
   else if(uKey.w>=0.){ float d=distance(cc(t.rgb),cc(uKey.rgb)), e=uKey.w*.5; a*=smoothstep(e,e+uKey2.x*.4+.004,d);
