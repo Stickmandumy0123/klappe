@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Klappe</title><meta name="description" content="Videoschnitt im Browser. Deine Videos bleiben auf deinem Gerät.">
+<meta name="theme-color" content="#131315"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><meta name="apple-mobile-web-app-title" content="Klappe">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="css/app.css">
+<script type="importmap">{"imports":{"mediabunny":"./vendor/mediabunny.mjs"}}</script>
+</head><body>
+<main id="home"></main>
+<div id="editor" hidden>
+  <header id="top"></header>
+  <section id="lib" aria-label="Bibliothek"></section>
+  <section id="stage" aria-label="Player"><div id="view"><div id="frame"><canvas id="screen"></canvas><div id="gizmo"></div></div></div><div id="transport"></div></section>
+  <section id="insp" aria-label="Einstellungen"></section>
+  <div id="split" role="separator" aria-label="Höhe der Timeline"></div>
+  <section id="tl" aria-label="Timeline"><div id="tools"></div><div id="scroll" tabindex="0"><div id="rows"></div></div></section>
+  <nav id="dock" aria-label="Werkzeuge"></nav>
+</div>
+<div id="toast" role="status" aria-live="polite"></div><dialog id="dlg"></dialog>
+<input id="file" type="file" multiple hidden accept="video/*,audio/*,image/*,.mov,.mp4,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.aac,.ogg,.flac,.heic"><input id="lutfile" type="file" hidden accept=".cube">
+<script type="module" src="js/main.js"></script>
+</body></html>
