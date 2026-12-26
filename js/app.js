@@ -45,7 +45,7 @@ export const undo = () => travel(app.undo, app.redo), redo = () => travel(app.re
 export async function persist() {
   if (!app.p) return; clearTimeout(saveT); const p = app.p;
   p.media = [...new Set([...(p.media || []), ...M.allClips(p).flatMap((c) => [c.mediaId, c.lut?.id, c.matte?.id, c.stab?.id])].filter(Boolean))];
-  if (M.projectDur(p) && !app.player.playing) try { const c = h('canvas', { width: 320, height: Math.round((320 * p.h) / p.w) }); c.getContext('2d').drawImage(app.player.r.canvas, 0, 0, c.width, c.height); p.thumb = c.toDataURL('image/jpeg', 0.7); } catch { /* keep the old one */ }
+  if (M.projectDur(p) && !app.player.playing) try { const c = h('canvas', { width: 800, height: Math.round((800 * p.h) / p.w) }); c.getContext('2d').drawImage(app.player.r.canvas, 0, 0, c.width, c.height); p.thumb = c.toDataURL('image/jpeg', 0.7); } catch { /* keep the old one */ }
   try { await S.save('projects', structuredClone(p)); } catch (e) { toast('Speichern hat nicht geklappt: Der Speicher dieses Geräts ist voll.', true); console.error(e); }
 }
 

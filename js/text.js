@@ -85,6 +85,6 @@ export function shapePath(g, v, S) {
 function sticker(s, size, q) {
   const S = Math.min(1600, size * q), c = mk(S, S), g = c.getContext('2d');
   if (s.type === 'emoji') { g.font = `${S * 0.8}px "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Emoji", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s.v, S / 2, S * 0.54); }
-  else { g.fillStyle = g.strokeStyle = s.color || '#ffb627'; shapePath(g, s.v, S); }
+  else { g.fillStyle = g.strokeStyle = s.color || '#ff7a5c'; shapePath(g, s.v, S); }
   return { c, w: size, h: size };
 }
