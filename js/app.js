@@ -22,7 +22,7 @@ export const cur = () => { const id = [...app.sel].at(-1), f = id && M.findClip(
 export const local = (c) => M.clamp(app.player.t - c.start, 0, M.dur(c));
 export const wide = () => innerWidth >= 900;
 
-let toastT; export function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.className = 'on' + (bad ? ' bad' : ''); clearTimeout(toastT); toastT = setTimeout(() => { t.className = ''; }, bad ? 7000 : 2600); }
+let toastT; export function toast(msg, bad, ms = bad ? 7000 : 2600) { const t = $('#toast'); t.textContent = msg; t.className = 'on' + (bad ? ' bad' : ''); clearTimeout(toastT); toastT = setTimeout(() => { t.className = ''; }, ms); }
 
 // ---------- change handling ----------
 let saveT, liveKey = null;
@@ -40,7 +40,8 @@ export function commit(fn) { liveKey = null; push(); const r = M.edit(app.p, fn)
 /** Continuous edits (sliders, drags): one undo step per gesture. */
 export function live(key, fn) { if (liveKey !== key) { push(); liveKey = key; } M.edit(app.p, fn); changed({ live: true }); }
 export function liveEnd() { if (liveKey === null) return; liveKey = null; changed(); }
-function travel(from, to) { if (!from.length) return; to.push(snap()); app.p = from.pop(); liveKey = null; changed(); }
+/** Imports and the project name are not undo steps: keep them, or undo would drop media that sweep() then deletes for good. */
+function travel(from, to) { if (!from.length) return; to.push(snap()); const { media: m = [], name } = app.p, p = from.pop(); p.media = [...new Set([...(p.media || []), ...m])]; p.name = name; app.p = p; liveKey = null; changed(); app.ui.media?.(); }
 export const undo = () => travel(app.undo, app.redo), redo = () => travel(app.redo, app.undo);
 export async function persist() {
   if (!app.p) return; clearTimeout(saveT); const p = app.p;
@@ -52,17 +53,21 @@ export async function persist() {
 // ---------- media ----------
 export const bin = () => (app.p.media || []).map((id) => media.get(id)).filter((m) => m && !['matte', 'stab'].includes(m.kind));
 export async function addFiles(files, { toTimeline = false } = {}) {
-  const out = [];
-  for (const f of files) {
+  const out = [], bad = [], p = app.p, open = () => app.p?.id === p.id; files = [...files]; let at = app.player.t; // several files line up one after the other
+  for (const [i, f] of files.entries()) {
+    if (!open()) return out;
+    toast(files.length > 1 ? `Importiere ${i + 1} von ${files.length} …` : 'Wird importiert …', false, 60000);
     try {
       if (/\.cube$/i.test(f.name)) { out.push(await addLut(f)); continue; }
-      const m = await importFile(f, f.name, M.uid(), () => app.ui.media?.());
+      const m = await importFile(f, f.name, M.uid(), () => app.ui.media?.()); if (!open()) return out;
       (app.p.media ||= []).push(m.id); out.push(m);
-      if (m.audioLost) toast(`Der Ton von „${m.name}“ hat ein Format, das dieses Gerät nicht lesen kann.`, true);
+      if (m.audioLost) bad.push(`Der Ton von „${m.name}“ hat ein Format, das dieses Gerät nicht lesen kann.`);
       S.save('media', { id: m.id, name: m.name, blob: f }).catch(() => toast('Zu wenig Speicher: Dieses Medium ist nach dem Neuladen weg.', true));
-      if (toTimeline) addMedia(m);
-    } catch (e) { toast(e.message, true); console.warn(e); }
+      if (toTimeline) { const c = addMedia(m, { t: at }); if (m.kind !== 'audio') at = M.end(c); }
+    } catch (e) { bad.push(e.name === 'NotReadableError' ? `„${f.name}“ konnte nicht gelesen werden. Lade die Datei zuerst ganz auf das Gerät.` : e.message); console.warn(e); }
   }
+  if (!open()) return out;
+  if (bad.length) toast(bad.join(' '), true); else toast(out.length === 1 ? 'Importiert' : `${out.length} Dateien importiert`);
   navigator.storage?.persist?.(); app.ui.media?.(); persist(); return out;
 }
 async function addLut(f) { const l = parseCube(await f.text()), m = { id: M.uid(), name: f.name.replace(/\.cube$/i, ''), kind: 'lut', ...l }; media.set(m.id, m); (app.p.media ||= []).push(m.id); await S.save('media', { id: m.id, name: f.name, blob: f }); return m; }
