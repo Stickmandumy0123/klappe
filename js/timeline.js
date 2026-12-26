@@ -5,19 +5,25 @@ import { media, PEAKS } from './media.js';
 import { FX, FILTERS } from './looks.js';
 
 const HEAD = 84, H = { main: 64, overlay: 48, audio: 44, text: 30, fx: 30 };
-let sc, rows, headEl, snapEl, pad = 0, raf = 0, drag = null, mute = false;
+let sc, rows, headEl, snapEl, pad = 0, raf = 0, drag = null, mute = false, pinch = null, abort = null;
 const x2t = (x) => Math.max(0, (x - pad) / app.pps), t2x = (t) => pad + t * app.pps;
 const evT = (e) => { const r = sc.getBoundingClientRect(); return x2t(e.clientX - r.left + sc.scrollLeft); };
 
 export function initTimeline() {
   sc = $('#scroll'); rows = $('#rows');
-  sc.addEventListener('scroll', () => { paintSoon(); if (!wide() && !mute && !app.player.playing && !drag) app.player.seek(sc.scrollLeft / app.pps); });
+  sc.addEventListener('scroll', () => { paintSoon(); if (!wide() && !mute && !pinch && !app.player.playing && !drag) app.player.seek(sc.scrollLeft / app.pps); });
   sc.addEventListener('pointerdown', down);
   sc.addEventListener('wheel', (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); zoom(app.pps * Math.exp(-e.deltaY * 0.01), evT(e), e.clientX); }, { passive: false });
   sc.addEventListener('contextmenu', (e) => e.preventDefault());
-  let pinch = null; // two fingers zoom
-  sc.addEventListener('touchmove', (e) => { if (e.touches.length !== 2) return; e.preventDefault(); const [a, b] = e.touches, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x = (a.clientX + b.clientX) / 2; if (pinch) zoom((app.pps * d) / pinch, wide() ? evT({ clientX: x }) : app.player.t, wide() ? x : null); pinch = d; }, { passive: false });
-  sc.addEventListener('touchend', () => { pinch = null; });
+  // Two fingers zoom. Every step rebuilds the rows, and touch events keep going to the element that was touched first
+  // even after it left the page. So listen on those elements, not on the timeline.
+  const pinchMove = (e) => { if (e.touches.length !== 2) return; if (e.cancelable) e.preventDefault(); const [a, b] = e.touches, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x = (a.clientX + b.clientX) / 2; if (pinch && d !== pinch) zoom((app.pps * d) / pinch, wide() ? evT({ clientX: x }) : app.player.t, wide() ? x : null); pinch = d; };
+  const pinchEnd = (e) => { if (e.touches.length < 2) requestAnimationFrame(() => { pinch = null; }); };
+  sc.addEventListener('touchmove', (e) => { if (e.touches.length === 2 && e.cancelable) e.preventDefault(); }, { passive: false });
+  sc.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2) return; abort?.(); const [a, b] = e.touches; pinch = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    for (const { target: el } of e.touches) { el.addEventListener('touchmove', pinchMove, { passive: false }); el.addEventListener('touchend', pinchEnd); el.addEventListener('touchcancel', pinchEnd); }
+  }, { passive: true });
   sc.addEventListener('dragover', (e) => e.preventDefault());
   sc.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); addFiles(e.dataTransfer.files, { toTimeline: true }); });
   new ResizeObserver(() => { if (app.p) render(); }).observe(sc);
@@ -25,12 +31,14 @@ export function initTimeline() {
 }
 export function zoom(pps, t = app.player.t, clientX = null) {
   pps = M.clamp(pps, 2, 600); const left = sc.getBoundingClientRect().left, x = clientX == null ? (wide() ? t2x(t) - sc.scrollLeft : pad) : clientX - left;
-  app.pps = pps; mute = true; render(); sc.scrollLeft = t2x(t) - x; mute = false; const z = $('#zoom'); if (z) z.value = Math.log(pps);
+  app.pps = pps; mute = true; render(); sc.scrollLeft = t2x(t) - x; requestAnimationFrame(() => { mute = false; }); // the scroll event comes later
+  const z = $('#zoom'); if (z) z.value = Math.log(pps);
 }
 export function zoomFit() { const D = M.projectDur(app.p) || 10; zoom((sc.clientWidth - HEAD - 60) / D, 0); sc.scrollLeft = 0; }
 
 function tools() {
   const b = (i, label, fn, key, cls) => h('button', { class: 'tb ' + (cls || ''), title: key ? `${label} (${key})` : label, 'aria-label': label, onclick: fn }, icon(i));
+  $('#tl').append(h('div', { class: 'mob zooms' }, b('zoom-out', 'Timeline verkleinern', () => zoom(app.pps / 1.6)), b('zoom-in', 'Timeline vergrößern', () => zoom(app.pps * 1.6))));
   const tog = (i, label, key) => h('button', { class: 'tb tog', id: 'tg-' + key, title: label, 'aria-label': label, onclick: () => { commit((p) => { p[key] = !p[key]; }); } }, icon(i));
   const mic = b('mic', 'Stimme aufnehmen', () => voice((on) => mic.classList.toggle('rec', on)));
   $('#tools').replaceChildren(
@@ -104,14 +112,14 @@ function down(e) {
   if (!app.sel.has(id) || e.shiftKey || e.metaKey) select(id, e.shiftKey || e.metaKey);
   moveDrag(e, id, touch);
 }
-function tap(e, fn) { const x = e.clientX, y = e.clientY; const up = (v) => { off(); if (Math.hypot(v.clientX - x, v.clientY - y) < 8) fn(); }, off = () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', off); }; addEventListener('pointerup', up); addEventListener('pointercancel', off); }
+function tap(e, fn) { const x = e.clientX, y = e.clientY; const up = (v) => { off(); if (!pinch && Math.hypot(v.clientX - x, v.clientY - y) < 8) fn(); }, off = () => { removeEventListener('pointerup', up); removeEventListener('pointercancel', off); }; addEventListener('pointerup', up); addEventListener('pointercancel', off); }
 /** Runs a drag until release; `move` gets the raw event. Escape or a cancelled touch aborts. */
 function track(e, move, done) {
   e.preventDefault(); try { sc.setPointerCapture(e.pointerId); } catch { /* the target is re-rendered */ } let last = e, edge; const go = () => { move(last); };
   const mv = (v) => { if (v.pointerId === e.pointerId) { last = v; go(); } }, key = (v) => { if (v.key === 'Escape') fin(false); };
   edge = setInterval(() => { if (!wide()) return; const r = sc.getBoundingClientRect(), d = last.clientX > r.right - 30 ? 14 : last.clientX < r.left + HEAD + 10 && sc.scrollLeft > 0 ? -14 : 0; if (d) { sc.scrollLeft += d; go(); } }, 30);
-  const fin = (ok) => { clearInterval(edge); sc.removeEventListener('pointermove', mv); sc.removeEventListener('pointerup', up); sc.removeEventListener('pointercancel', no); removeEventListener('keydown', key, true); drag = null; done(ok, last); }, up = (v) => { last = v; fin(true); }, no = () => fin(false);
-  sc.addEventListener('pointermove', mv); sc.addEventListener('pointerup', up); sc.addEventListener('pointercancel', no); addEventListener('keydown', key, true); drag = true;
+  const fin = (ok) => { clearInterval(edge); abort = null; sc.removeEventListener('pointermove', mv); sc.removeEventListener('pointerup', up); sc.removeEventListener('pointercancel', no); removeEventListener('keydown', key, true); drag = null; done(ok, last); }, up = (v) => { last = v; fin(true); }, no = () => fin(false);
+  sc.addEventListener('pointermove', mv); sc.addEventListener('pointerup', up); sc.addEventListener('pointercancel', no); addEventListener('keydown', key, true); drag = true; abort = no;
 }
 function scrub(e) { const go = (v) => app.player.seek(evT(v)); go(e); track(e, go, () => {}); }
 const line = (at) => { snapEl.hidden = at == null; if (at != null) snapEl.style.left = t2x(at) + 'px'; };

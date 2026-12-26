@@ -63,9 +63,13 @@ async function guessFps(vt) {
   return 30;
 }
 
-/** Thumbnails and waveform, in the background. */
-async function decorate(m, onUpdate) {
-  try {
+/** Thumbnails one file at a time: phones only have a few hardware decoders and the player needs them too. */
+let queue = Promise.resolve();
+function decorate(m, onUpdate) {
+  queue = queue.then(() => film(m, onUpdate)).catch((e) => console.warn('Vorschau für', m.name, e));
+  wave(m, onUpdate).catch((e) => console.warn('Wellenform für', m.name, e));
+}
+async function film(m, onUpdate) {
     if (m.vt) {
       const step = Math.max(0.5, m.dur / 120), times = [];
       for (let t = 0; t < m.dur; t += step) times.push(t);
@@ -79,6 +83,8 @@ async function decorate(m, onUpdate) {
       }
       onUpdate(m);
     }
+}
+async function wave(m, onUpdate) {
     if (m.at) {
       const pk = new Float32Array(Math.ceil((m.dur + 1) * PEAKS));
       for await (const { buffer, timestamp } of new AudioBufferSink(m.at).buffers()) {
@@ -87,7 +93,6 @@ async function decorate(m, onUpdate) {
       }
       m.peaks = pk; onUpdate(m);
     }
-  } catch (e) { console.warn('Vorschau für', m.name, e); }
 }
 
 const EPS = 0.002; // container timestamps are rounded, look a hair ahead
@@ -95,7 +100,9 @@ const EPS = 0.002; // container timestamps are rounded, look a hair ahead
 /** Always converges on the newest requested source time; `cur` is the frame visible at that time. */
 class ForwardReader {
   constructor(m, maxSide) { this.sink = makeSink(m, maxSide, 4); this.cur = null; this.next = undefined; this.ver = 0; }
-  seek(t) { this.target = t + EPS; this.busy ||= this.pump().finally(() => { this.busy = null; if (!this.dead && this.target !== this.done) return this.seek(this.target - EPS); }); return this.busy; }
+  seek(t) { this.target = t + EPS; this.busy ||= this.run().finally(() => { this.busy = null; if (!this.dead && this.target !== this.done) return this.seek(this.target - EPS); }); return this.busy; }
+  /** The browser may take a decoder away (file picker open, app in the background): start a new one. */
+  async run() { for (let n = 0; ; n++) try { return await this.pump(); } catch (e) { this.it = null; this.next = undefined; if (this.dead || n > 1) throw e; await new Promise((ok) => setTimeout(ok, 150)); } }
   restart(t) { this.it?.return(); this.it = this.sink.canvases(Math.max(0, t)); this.next = undefined; this.fresh = true; }
   async pump() {
     for (;;) {
@@ -129,7 +136,7 @@ class ReverseReader {
       if (!a.length) { const f = await this.sink.getCanvas(i * this.win); if (f) a.push(f); }
       return a;
     })());
-    return this.parts.get(i);
+    const p = this.parts.get(i); p.catch(() => { if (this.parts.get(i) === p) this.parts.delete(i); }); return p;
   }
   async seek(t) {
     t = Math.max(0, t) + EPS; this.target = t;
@@ -204,7 +211,7 @@ async function block(m, i) {
     }
     return out;
   })();
-  m.pcm.set(i, p);
+  m.pcm.set(i, p); p.catch(() => m.pcm.delete(i));
   if (m.pcm.size > KEEP) m.pcm.delete(m.pcm.keys().next().value);
   return p;
 }
