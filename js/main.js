@@ -102,4 +102,4 @@ addEventListener('keydown', (e) => {
 });
 function jump(d) { const cuts = [...new Set([0, ...M.allClips(app.p).flatMap((c) => [c.start, M.end(c)])])].sort((a, b) => a - b), t = pl.t; pl.seek((d > 0 ? cuts.find((x) => x > t + 0.01) : cuts.findLast((x) => x < t - 0.01)) ?? t); }
 home(); window.klappe = { app, A, M, exportVideo, media: (id) => media.get(id) }; // handy for tests and debugging
-if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Offline-Modus nicht verfügbar', e));
